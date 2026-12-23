@@ -1260,6 +1260,60 @@ void wq_set_favorite(NSString *path, NSString *_Nullable title, BOOL readOnly, B
     [NSUserDefaults.standardUserDefaults setObject:favorites forKey:kWQFavorites];
 }
 
+// The custom name is display-only; the original title, path and readOnly
+// flag still describe the actual folder.
+static NSString *wq_favorite_original_title(NSDictionary *entry)
+{
+    NSString *title = entry[@"title"];
+    NSString *path = entry[@"path"];
+    return title.length ? title : (path.lastPathComponent.length ? path.lastPathComponent : path);
+}
+
+static NSString *wq_favorite_display_title(NSDictionary *entry)
+{
+    id custom = entry[@"customName"];
+    return [custom isKindOfClass:NSString.class] && [custom length] ? custom : wq_favorite_original_title(entry);
+}
+
+static BOOL wq_set_favorite_custom_name(NSString *path, NSString *name)
+{
+    NSMutableArray *favorites = [wq_favorites() mutableCopy];
+    NSUInteger index = wq_favorite_index(favorites, path);
+    if (index == NSNotFound) return NO;
+    NSMutableDictionary *entry = [favorites[index] mutableCopy];
+    NSString *trimmed = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length) entry[@"customName"] = trimmed;
+    else [entry removeObjectForKey:@"customName"];
+    favorites[index] = entry;
+    [NSUserDefaults.standardUserDefaults setObject:favorites forKey:kWQFavorites];
+    return YES;
+}
+
+static void wq_prompt_favorite_custom_name(UIViewController *host, NSString *path, void (^refresh)(void))
+{
+    NSArray<NSDictionary *> *favorites = wq_favorites();
+    NSUInteger index = wq_favorite_index(favorites, path);
+    if (!host || index == NSNotFound) return;
+    NSDictionary *entry = favorites[index];
+    UIAlertController *alert = wq_alert_controller(@"Rename", WQVerbatim(path), UIAlertControllerStyleAlert);
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.text = wq_favorite_display_title(entry);
+        field.placeholder = wq_favorite_original_title(entry);
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    __weak UIAlertController *weakAlert = alert;
+    [alert addAction:wq_alert_action(@"Cancel", UIAlertActionStyleCancel, nil)];
+    if ([entry[@"customName"] isKindOfClass:NSString.class] && [entry[@"customName"] length]) {
+        [alert addAction:wq_alert_action(@"Reset", UIAlertActionStyleDefault, ^(UIAlertAction *__unused action) {
+            if (wq_set_favorite_custom_name(path, @"")) refresh();
+        })];
+    }
+    [alert addAction:wq_alert_action(@"Save", UIAlertActionStyleDefault, ^(UIAlertAction *__unused action) {
+        if (wq_set_favorite_custom_name(path, weakAlert.textFields.firstObject.text ?: @"")) refresh();
+    })];
+    [host presentViewController:alert animated:YES completion:nil];
+}
+
 // Moves the Favorite at `from` to `to` (issue #123). The indices are those of
 // wq_favorites(), the list every Favorites screen shows.
 static BOOL wq_move_favorite(NSUInteger from, NSUInteger to)
@@ -8125,7 +8179,7 @@ static UIBarButtonItem *wq_recent_bar_button(UIViewController *host)
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"favorite"]
         ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"favorite"];
     UIListContentConfiguration *content = [UIListContentConfiguration subtitleCellConfiguration];
-    content.text = favorite[@"title"];
+    content.text = wq_favorite_display_title(favorite);
     content.secondaryText = favorite[@"path"];
     content.image = [UIImage systemImageNamed:@"star"];
     cell.contentConfiguration = content;
@@ -8145,7 +8199,7 @@ static UIBarButtonItem *wq_recent_bar_button(UIViewController *host)
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.navigationController.topViewController != self) return;
             if (!directory) { wq_alert(self, @"Not found", WQVerbatim(path)); return; }
-            WQDirViewController *folder = [[WQDirViewController alloc] initWithPath:path title:favorite[@"title"]];
+            WQDirViewController *folder = [[WQDirViewController alloc] initWithPath:path title:wq_favorite_original_title(favorite)];
             folder.readOnly = [favorite[@"readOnly"] boolValue];
             [self.navigationController pushViewController:folder animated:YES];
         });
@@ -8175,6 +8229,10 @@ static UIBarButtonItem *wq_recent_bar_button(UIViewController *host)
     __weak typeof(self) weakSelf = self;
     return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil
                                                     actionProvider:^UIMenu *(NSArray<UIMenuElement *> *__unused suggested) {
+        UIAction *rename = [UIAction actionWithTitle:WQLocalized(@"Rename") image:[UIImage systemImageNamed:@"pencil"] identifier:nil
+                                             handler:^(UIAction *__unused a) {
+            wq_prompt_favorite_custom_name(weakSelf, path, ^{ [weakSelf reloadFavorites]; });
+        }];
         UIAction *copy = [UIAction actionWithTitle:WQLocalizedNullable(@"Copy Path") image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil
                                            handler:^(UIAction *__unused a) { UIPasteboard.generalPasteboard.string = path; }];
         UIAction *remove = [UIAction actionWithTitle:WQLocalized(@"Remove from Favorites") image:[UIImage systemImageNamed:@"star.slash"] identifier:nil
@@ -8183,7 +8241,7 @@ static UIBarButtonItem *wq_recent_bar_button(UIViewController *host)
             [weakSelf reloadFavorites];
         }];
         remove.attributes = UIMenuElementAttributesDestructive;
-        return [UIMenu menuWithChildren:@[copy, remove]];
+        return [UIMenu menuWithChildren:@[rename, copy, remove]];
     }];
 }
 
@@ -10337,13 +10395,18 @@ static void wq_present_go_to_path(UIViewController *host, void (^openFolder)(NSS
     for (NSDictionary *entry in favorites) {
         NSString *path = entry[@"path"];
         if (![path isKindOfClass:NSString.class]) continue;
+        NSString *originalTitle = wq_favorite_original_title(entry);
+        NSString *rowTitle = wq_favorite_display_title(entry);
         UIAction *tap = [UIAction actionWithHandler:^(UIAction *__unused a) {
-            [weakSelf openPath:path title:entry[@"title"] ?: path.lastPathComponent];
+            [weakSelf openPath:path title:originalTitle];
         }];
-        NSString *rowTitle = entry[@"title"] ?: path.lastPathComponent;
         UIMenu *(^menuFor)(void) = ^UIMenu * {
             UIAction *open = [UIAction actionWithTitle:WQLocalizedNullable(@"Open") image:[UIImage systemImageNamed:@"folder"] identifier:nil
-                                               handler:^(UIAction *__unused a) { [weakSelf openPath:path title:rowTitle]; }];
+                                               handler:^(UIAction *__unused a) { [weakSelf openPath:path title:originalTitle]; }];
+            UIAction *rename = [UIAction actionWithTitle:WQLocalized(@"Rename") image:[UIImage systemImageNamed:@"pencil"] identifier:nil
+                                                 handler:^(UIAction *__unused a) {
+                wq_prompt_favorite_custom_name(weakSelf, path, ^{ [weakSelf rebuildFavorites]; });
+            }];
             UIAction *copy = [UIAction actionWithTitle:WQLocalizedNullable(@"Copy Path") image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil
                                                handler:^(UIAction *__unused a) { UIPasteboard.generalPasteboard.string = path; }];
             UIAction *remove = [UIAction actionWithTitle:WQLocalized(@"Remove from Favorites") image:[UIImage systemImageNamed:@"star.slash"] identifier:nil
@@ -10353,8 +10416,8 @@ static void wq_present_go_to_path(UIViewController *host, void (^openFolder)(NSS
             }];
             remove.attributes = UIMenuElementAttributesDestructive;
             UIAction *window = [UIAction actionWithTitle:WQLocalizedNullable(@"Open in New Window") image:[UIImage systemImageNamed:@"plus.square.on.square"]
-                                              identifier:nil handler:^(UIAction *__unused a) { wq_open_in_new_window(weakSelf, path, rowTitle, NO); }];
-            return [UIMenu menuWithTitle:rowTitle children:wq_windows_available() ? @[open, window, copy, remove] : @[open, copy, remove]];
+                                              identifier:nil handler:^(UIAction *__unused a) { wq_open_in_new_window(weakSelf, path, originalTitle, NO); }];
+            return [UIMenu menuWithTitle:rowTitle children:wq_windows_available() ? @[open, window, rename, copy, remove] : @[open, rename, copy, remove]];
         };
         if (rows) {
             WQPrismCardView *card = [[WQPrismCardView alloc] initWithTitle:rowTitle meta:[self shortPath:path]
@@ -10369,12 +10432,12 @@ static void wq_present_go_to_path(UIViewController *host, void (^openFolder)(NSS
         }
         UIButton *button;
         if (flow) {
-            button = [[WQFlowFavoriteButton alloc] initWithTitle:entry[@"title"] ?: path.lastPathComponent];
+            button = [[WQFlowFavoriteButton alloc] initWithTitle:rowTitle];
             [button addAction:tap forControlEvents:UIControlEventTouchUpInside];
             [button.heightAnchor constraintEqualToConstant:52].active = YES;
         } else {
             UIButtonConfiguration *cfg = [UIButtonConfiguration tintedButtonConfiguration];
-            cfg.title = entry[@"title"] ?: path.lastPathComponent;
+            cfg.title = rowTitle;
             cfg.image = [UIImage systemImageNamed:@"star.fill"];
             cfg.imagePadding = 4;
             cfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
