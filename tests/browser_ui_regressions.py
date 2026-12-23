@@ -425,6 +425,24 @@ require(main, "name:UIContentSizeCategoryDidChangeNotification object:nil];\n", 
 require(main, "- (void)tableView:(UITableView *)tableView moveRowAtIndexPath:(NSIndexPath *)from toIndexPath:(NSIndexPath *)to\n{\n    if (!wq_move_favorite(", "Favorites can be reordered and the order is saved")
 require(main, "BOOL rows = _homeLayout == WQHomeLayoutMinimal;", "Minimal shows Favorites as rows like Containers")
 
+# Favorite custom names (issue #136): display-only, no filesystem changes.
+favorite_rename = main.split("static BOOL wq_set_favorite_custom_name(", 1)[1].split("static void wq_prompt_favorite_custom_name(", 1)[0]
+require(favorite_rename, "wq_favorite_index(favorites, path)", "rename by stable favorite path")
+require(favorite_rename, "if (index == NSNotFound) return NO;", "removed favorite is not recreated")
+require(favorite_rename, "stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet", "trim custom name")
+require(favorite_rename, 'entry[@"customName"] = trimmed;', "persistent custom name")
+require(favorite_rename, '[entry removeObjectForKey:@"customName"]', "empty name restores default")
+for key in ("path", "title", "readOnly"):
+    forbid(favorite_rename, f'entry[@"{key}"] =', f"favorite {key} mutation")
+require(main, "content.text = wq_favorite_display_title(favorite);", "custom name in Favorites list")
+require(main, "NSString *rowTitle = wq_favorite_display_title(entry);", "custom name in Home layouts")
+require(main, "initWithTitle:rowTitle", "custom name in Flow and Minimal")
+require(main, "cfg.title = rowTitle;", "custom name in Default layout")
+require(main, "openPath:path title:originalTitle", "navigation keeps original title")
+require(main, "initWithPath:path title:wq_favorite_original_title(favorite)", "list navigation keeps original title")
+require(main, "wq_prompt_favorite_custom_name(weakSelf, path, ^{ [weakSelf reloadFavorites]; });", "rename from Favorites list")
+require(main, "wq_prompt_favorite_custom_name(weakSelf, path, ^{ [weakSelf rebuildFavorites]; });", "rename from Home")
+
 # Wi-Fi uploads: the page asks before sending, a refusal reaches the browser
 # (the rest of the body is read first), and an upload under way gets
 # background time before sharing stops.
